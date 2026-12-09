@@ -373,7 +373,7 @@
     </div>
     <div class="note" id="gpsNote" data-i18n="gpsNote"><b>Phone GPS is ~3&#8211;5 m accurate.</b> Good for spreading, spraying and tillage passes. For planting-grade (2&#8211;30 cm), pair an external RTK receiver later &#8212; the guidance logic here stays the same.</div>
     <div class="linkRow"><button id="btnInfo" data-i18n="btnInfoLbl">How to use &amp; accuracy guide</button></div>
-    <div class="ver">v2.3 &middot; <span id="verNote">offline-ready</span></div>
+    <div class="ver">v2.5 &middot; <span id="verNote">offline-ready</span></div>
   </div>
 </div>
 
@@ -401,6 +401,7 @@
     <div class="opGrid">
       <button class="opBtn" id="mSetup" data-i18n="mSetup">Job setup</button>
       <button class="opBtn" id="mExit" data-i18n="mExit">Exit to start</button>
+      <button class="opBtn" id="mGpsLog" data-i18n="mGpsLog">GPS test log</button>
     </div>
     <p style="margin-top:12px" data-i18n="aboutTxt">Estancia R&iacute;o Grande field guidance &#8212; all data stays on this phone.</p>
   </div>
@@ -455,7 +456,14 @@ const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const hyp = (x, y) => Math.sqrt(x * x + y * y);
 const R2D = 180 / Math.PI, D2R = Math.PI / 180, RE = 6371000;
+const WGS_A = 6378137, WGS_E2 = 0.00669437999014;   // WGS84 ellipsoid
+const DEMO_LL = { lat: -17.23, lon: -62.9 };        // where the simulator runs when no real position is known
 const r2 = v => Math.round(v * 100) / 100;
+const wrapPi = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+/* App clock: real time in normal use; tests drive it by hand through window.__test.vclock */
+let VCLOCK = null;
+const clockMs = () => VCLOCK != null ? VCLOCK : performance.now();
+const wallMs = () => VCLOCK != null ? 1765300000000 + VCLOCK : Date.now();
 
 /* Safe storage: falls back to memory where localStorage is unavailable (e.g. sandboxed preview) */
 const store = (() => {
@@ -513,9 +521,18 @@ const I18N = {
     undo: "UNDO", undoSub: "remove point", finishDraw: "FINISH", finishDrawSub: "close outline",
     hintDraw: "Tap the corners of the field — pan with one finger",
     hintDrawMore: "Need at least 3 points", hintDrawDone: "Boundary drawn: ",
+    gpsWait: "Waiting for GPS…", gpsLost: "NO GPS SIGNAL — check the phone can see the sky",
+    gpsWeak: "GPS weak ±{n} m — coverage paused",
+    gpsCoarse: "Approximate location only — turn on Precise Location",
+    gpsDenied: "Location blocked — allow it for this site",
+    gpsNone: "No GPS in this browser", gpsNo: "NO",
+    storeFull: "⚠ Storage full — NOT saved. Delete old fields.",
+    abLonger: "keep going",
+    mGpsLog: "GPS test log", mGpsLogStop: "Stop & export log",
+    logOn: "GPS log on — when done: Menu → Stop & export", logDemo: "The GPS log only records in GPS mode", logEmpty: "GPS log is empty",
     infoBody: `<h2>IN THE FIELD</h2>
 <p>1. Mount the phone in the cab, plugged into power.<br>
-2. Start a job, drive to your first pass, tap <b>SET A</b>, drive 30+ m, tap <b>SET B</b>. For a curved pass use Menu → Record curved pass.<br>
+2. Start a job, drive to your first pass, tap <b>SET A</b>, drive 100+ m, tap <b>SET B</b>. For a curved pass use Menu → Record curved pass.<br>
 3. Follow the lightbar: the arrow points the way to steer, the number is how far you are off the line.<br>
 4. Tap <b>WORK</b> when the implement is engaged — it paints coverage and counts hectares.<br>
 5. Menu → Record boundary: drive the perimeter once and the app knows field area, % complete, and warns before the headland.</p>
@@ -525,6 +542,12 @@ const I18N = {
 <tr><td>External RTK receiver</td><td>2–30 cm</td><td>planting, bedding</td></tr>
 <tr><td>Autosteer kit</td><td>2.5 cm</td><td>everything, hands-free</td></tr></table>
 <p>With phone GPS, set width slightly narrower than the implement to bias toward overlap instead of gaps.</p>
+<h2>GET THE MOST FROM THE PHONE</h2>
+<p>• Mount it against the windshield with a clear view of the sky, not low in the cab.<br>
+• Allow <b>Precise Location</b> for the browser in the phone’s settings.<br>
+• Wait until the GPS box reads ±5 m or better before marking A.<br>
+• Make the A–B line long: 100 m or more, a full pass is best. A short line points slightly off.<br>
+• The app steadies the phone’s GPS, ignores bad jumps and pauses coverage when the signal is weak or lost. It cannot make the phone’s GPS chip more accurate.</p>
 <h2>PHONE SETUP</h2>
 <p>Open https://zerocrash123.github.io in Safari → Share → <b>Add to Home Screen</b>. It launches full-screen and works offline — GPS needs no signal. Keep the screen on (the app requests a wake lock; also set Auto-Lock to Never while working). Your fields save on the phone; use Save field after setting lines and boundary.</p>`,
   },
@@ -570,9 +593,18 @@ const I18N = {
     undo: "DESHACER", undoSub: "quitar punto", finishDraw: "CERRAR", finishDrawSub: "cerrar contorno",
     hintDraw: "Tocá las esquinas del lote — arrastrá para mover el mapa",
     hintDrawMore: "Mínimo 3 puntos", hintDrawDone: "Perímetro dibujado: ",
+    gpsWait: "Esperando señal GPS…", gpsLost: "SIN SEÑAL GPS — revisá que el teléfono vea el cielo",
+    gpsWeak: "GPS débil ±{n} m — cobertura en pausa",
+    gpsCoarse: "Ubicación aproximada — activá la ubicación precisa",
+    gpsDenied: "Ubicación bloqueada — permitila para este sitio",
+    gpsNone: "Este navegador no tiene GPS", gpsNo: "SIN",
+    storeFull: "⚠ Memoria llena — NO se guardó. Borrá lotes viejos.",
+    abLonger: "seguí",
+    mGpsLog: "Registro de prueba GPS", mGpsLogStop: "Parar y exportar",
+    logOn: "Grabando GPS — al terminar: Menú → Parar y exportar", logDemo: "El registro GPS solo graba en modo GPS", logEmpty: "El registro GPS está vacío",
     infoBody: `<h2>EN EL CAMPO</h2>
 <p>1. Montá el teléfono en la cabina, enchufado.<br>
-2. Iniciá un trabajo, andá a tu primera pasada, tocá <b>MARCAR A</b>, avanzá 30+ m, tocá <b>MARCAR B</b>. Para pasada curva: Menú → Grabar pasada curva.<br>
+2. Iniciá un trabajo, andá a tu primera pasada, tocá <b>MARCAR A</b>, avanzá 100+ m, tocá <b>MARCAR B</b>. Para pasada curva: Menú → Grabar pasada curva.<br>
 3. Seguí la barra de luces: la flecha indica hacia dónde girar y el número es cuánto estás fuera de línea.<br>
 4. Tocá <b>TRABAJO</b> con el implemento enganchado — pinta la cobertura y cuenta hectáreas.<br>
 5. Menú → Grabar perímetro: recorré el borde una vez y la app sabe el área del lote, el % completado y avisa antes de la cabecera.</p>
@@ -582,6 +614,12 @@ const I18N = {
 <tr><td>Receptor RTK externo</td><td>2–30 cm</td><td>siembra</td></tr>
 <tr><td>Kit de piloto automático</td><td>2,5 cm</td><td>todo, manos libres</td></tr></table>
 <p>Con GPS de teléfono, fijá el ancho un poco menor que el implemento real: mejor solaparse que dejar franjas sin aplicar.</p>
+<h2>SACALE EL MÁXIMO AL TELÉFONO</h2>
+<p>• Montalo contra el parabrisas, con vista libre al cielo, no abajo en la cabina.<br>
+• Permití la <b>ubicación precisa</b> para el navegador en los ajustes del teléfono.<br>
+• Esperá a que el cuadro GPS marque ±5 m o mejor antes de marcar A.<br>
+• Hacé larga la línea A–B: 100 m o más, mejor la pasada entera. Una línea corta queda un poco desviada.<br>
+• La app estabiliza el GPS del teléfono, descarta los saltos y pausa la cobertura si la señal es débil o se pierde. No puede hacer más preciso el chip GPS del teléfono.</p>
 <h2>EN EL TELÉFONO</h2>
 <p>Abrí https://zerocrash123.github.io en Safari → Compartir → <b>Agregar a inicio</b>. Se abre a pantalla completa y funciona sin señal — el GPS no necesita datos. Mantené la pantalla prendida. Los lotes se guardan en el teléfono con “Guardar lote”.</p>`,
   }
@@ -612,9 +650,9 @@ const S = {
   gmode: "ab",             // 'ab' | 'curve'
   ab: { a: null, b: null }, abStage: 0,
   curve: { rec: false, pts: [], tan: [], ready: false, lastIdx: 0 },
-  bnd: { rec: false, pts: [], closed: false, area: 0 },
+  bnd: { rec: false, pts: [], closed: false, area: 0, step: 2 },
   work: false,
-  cov: [], covArea: 0, lastCov: null,
+  cov: [], covArea: 0, covNet: 0, covAdj: 0, lastCov: null, covOpen: false, covDir: null, covMid: [],
   guid: null,
   fieldName: null,
   job: { workMs: 0, lastTick: null },
@@ -628,14 +666,20 @@ const S = {
 function opDef() { return OPS.find(o => o.id === S.op) || OPS[0]; }
 
 /* ================= Geometry ================= */
-function llToXY(lat, lon) {
-  const o = S.origin;
-  return { x: (lon - o.lon) * D2R * RE * o.coslat, y: (lat - o.lat) * D2R * RE };
+/* Local map projection (WGS84): x = metres east, y = metres north of the session origin (the first good fix).
+   mx/my are the true metres per degree of longitude/latitude there, from the ellipsoid's radii of curvature,
+   so distances, swath widths and areas are right to a few centimetres per kilometre. (Up to v2.3 a 6371 km
+   sphere was used, which at the ranch read 0.47% long north-south and 0.14% short east-west.) */
+function mkOrigin(lat, lon) {
+  const sn = Math.sin(lat * D2R), cs = Math.cos(lat * D2R);
+  const w2 = 1 - WGS_E2 * sn * sn, w = Math.sqrt(w2);
+  return { lat, lon, coslat: cs, mx: D2R * WGS_A / w * cs, my: D2R * WGS_A * (1 - WGS_E2) / (w2 * w) };
 }
-function xyToLL(x, y) {
-  const o = S.origin;
-  return { lat: o.lat + y / (RE * D2R), lon: o.lon + x / (RE * D2R * o.coslat) };
-}
+function llToXY(lat, lon) { const o = S.origin; return { x: (lon - o.lon) * o.mx, y: (lat - o.lat) * o.my }; }
+function xyToLL(x, y) { const o = S.origin; return { lat: o.lat + y / o.my, lon: o.lon + x / o.mx }; }
+/* The v2.3 storage frame (see "Fields" below): metres on that sphere around a saved field's own origin. */
+function legacyToLL(p, o) { return { lat: o.lat + p.y / (D2R * RE), lon: o.lon + p.x / (D2R * RE * Math.cos(o.lat * D2R)) }; }
+function llToLegacy(ll, o) { return { x: (ll.lon - o.lon) * D2R * RE * Math.cos(o.lat * D2R), y: (ll.lat - o.lat) * D2R * RE }; }
 function headingVec() { return { x: Math.sin(S.heading), y: Math.cos(S.heading) }; }
 function cross2(ax, ay, bx, by) { return ax * by - ay * bx; }
 
@@ -741,22 +785,25 @@ function fmtDist(m) {
 function passLabel(n) { return n === 0 ? "AB" : (n > 0 ? "L" + n : "R" + (-n)); }
 
 let hintOverride = null; // {text, until}
-function setHint(text, ms) { hintOverride = { text, until: performance.now() + (ms || 2500) }; $("xteHint").textContent = text; }
+function setHint(text, ms) { hintOverride = { text, until: clockMs() + (ms || 2500) }; const h = $("xteHint"); h.textContent = text; h.classList.remove("alarm"); }
 
 function updateLightbar() {
   const g = S.guid;
   const xv = $("xteVal"), hint = $("xteHint"), aL = $("arrL"), aR = $("arrR");
-  if (hintOverride && performance.now() < hintOverride.until) { /* keep override text */ }
+  if (hintOverride && clockMs() < hintOverride.until) { /* keep override text */ }
   else hintOverride = null;
   const busy = S.bnd.rec || S.curve.rec || S.draw.on;
-  if (S.draw.on) { if (!hintOverride) hint.textContent = t("hintDraw"); }
+  const gh = gpsHint();                         // a GPS problem outranks every other hint
+  hint.classList.toggle("alarm", !!gh && !hintOverride);
+  if (gh) { if (!hintOverride) hint.textContent = gh; }
+  else if (S.draw.on) { if (!hintOverride) hint.textContent = t("hintDraw"); }
   else if (S.bnd.rec) { if (!hintOverride) hint.textContent = t("hintRecB"); }
   else if (S.curve.rec) { if (!hintOverride) hint.textContent = t("hintRecC"); }
   if (!g) {
     xv.textContent = "--"; xv.className = "";
     aL.classList.remove("show"); aR.classList.remove("show");
     ledEls.forEach(l => l.className = "led");
-    if (!hintOverride && !busy)
+    if (!hintOverride && !busy && !gh)
       hint.textContent = S.abStage === 1 ? t("hintB") : t("hintStart");
     return;
   }
@@ -767,7 +814,7 @@ function updateLightbar() {
   const right = g.side > 0;
   aL.classList.toggle("show", xte > tol && !right);
   aR.classList.toggle("show", xte > tol && right);
-  if (!hintOverride && !busy)
+  if (!hintOverride && !busy && !gh)
     hint.textContent = (xte <= tol ? t("onLine") : (right ? t("steerR") : t("steerL"))) + " — " + t("pass") + " " + passLabel(g.n);
   const c = (LED_N - 1) / 2;
   const mag = clamp(Math.ceil((xte - tol) / Math.max(tol, 0.15)), 0, c);
@@ -801,10 +848,11 @@ function initAudio() {
 
 /* ================= Recording: boundary & curve ================= */
 function recBoundaryPoint() {
-  const pts = S.bnd.pts;
-  if (!pts.length || hyp(S.pos.x - pts[pts.length - 1].x, S.pos.y - pts[pts.length - 1].y) >= 2) {
+  const pts = S.bnd.pts, step = S.bnd.step || 2;
+  if (!pts.length || hyp(S.pos.x - pts[pts.length - 1].x, S.pos.y - pts[pts.length - 1].y) >= step) {
     pts.push({ x: S.pos.x, y: S.pos.y });
-    if (pts.length > 6000) S.bnd.rec = false;
+    // a very long perimeter: keep every other point and space new ones twice as far, instead of stopping
+    if (pts.length > 6000) { S.bnd.pts = pts.filter((_, i) => i % 2 === 0); S.bnd.step = step * 2; }
   }
 }
 function finishBoundary() {
@@ -848,20 +896,117 @@ function finishCurve() {
   return true;
 }
 
-/* ================= Coverage ================= */
-function updateCoverage() {
-  if (!S.work || !S.pos) { S.lastCov = S.pos ? { ...S.pos } : null; return; }
-  if (!S.lastCov) { S.lastCov = { ...S.pos }; return; }
-  const d = hyp(S.pos.x - S.lastCov.x, S.pos.y - S.lastCov.y);
-  if (d >= 0.6 && d < 50) {
-    S.cov.push({ x1: S.lastCov.x, y1: S.lastCov.y, x2: S.pos.x, y2: S.pos.y });
-    S.covArea += d * S.width;
-    if (S.cov.length > 250000) S.cov.splice(0, 50000);
-    S.lastCov = { ...S.pos };
-    S.dirty = true;
-  } else if (d >= 50) {
-    S.lastCov = { ...S.pos };
+/* ================= Coverage =================
+   S.cov holds the painted track as straight segments {x1,y1,x2,y2,w}. Pieces that line up are merged as they
+   arrive, so a straight pass is a few long segments instead of hundreds of short ones.
+   S.covArea is the gross area: every metre driven with WORK on times the width, overlaps counted again.
+   That is what the product went on, so it drives "est. applied".
+   S.covNet is the ground actually covered: each 0.5 m cell counts once however often it is driven over.
+   That is the "worked ha" figure and the % complete. */
+const COV_STEP = 1.0;      // m between painted points
+const COV_MIN_V = 0.3;     // m/s: below this the machine is standing; GPS wander must not paint
+const COV_TOL = 0.12;      // m: how far a point may sit off a straight segment and still be merged into it
+const COV_MAXSEG = 60;     // m: longest merged segment
+const CG = { cell: 0.5, tiles: new Map(), n: 0, lk: null, lt: null };
+function cgClear() { CG.tiles = new Map(); CG.n = 0; CG.lk = null; CG.lt = null; }
+function cgSet(ix, iy) {
+  const key = ((ix >> 6) + 32768) * 65536 + ((iy >> 6) + 32768);
+  let tl = CG.lt;
+  if (key !== CG.lk) {
+    tl = CG.tiles.get(key);
+    if (!tl) { tl = new Uint8Array(4096); CG.tiles.set(key, tl); }
+    CG.lk = key; CG.lt = tl;
   }
+  const i = ((iy & 63) << 6) | (ix & 63);
+  if (!tl[i]) { tl[i] = 1; CG.n++; }
+}
+/* mark every cell whose centre lies inside triangle a-b-c */
+function cgTri(ax, ay, bx, by, cx, cy) {
+  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  if (Math.abs(area) < 1e-9) return;
+  const c = CG.cell, sg = area > 0 ? 1 : -1;
+  const x0 = Math.floor(Math.min(ax, bx, cx) / c), x1 = Math.floor(Math.max(ax, bx, cx) / c);
+  const y0 = Math.floor(Math.min(ay, by, cy) / c), y1 = Math.floor(Math.max(ay, by, cy) / c);
+  for (let iy = y0; iy <= y1; iy++) {
+    const py = (iy + 0.5) * c;
+    for (let ix = x0; ix <= x1; ix++) {
+      const px = (ix + 0.5) * c;
+      if (sg * ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) < -1e-9) continue;
+      if (sg * ((cx - bx) * (py - by) - (cy - by) * (px - bx)) < -1e-9) continue;
+      if (sg * ((ax - cx) * (py - cy) - (ay - cy) * (px - cx)) < -1e-9) continue;
+      cgSet(ix, iy);
+    }
+  }
+}
+/* mark the swath of width w from p1 to p2. pd = direction of the piece before it when this one carries straight on
+   from it: the wedge on the outside of the bend is then filled too. Returns this piece's direction. */
+function cgSwath(x1, y1, x2, y2, w, pd) {
+  const dx = x2 - x1, dy = y2 - y1, L = hyp(dx, dy);
+  if (L < 1e-6) return pd || null;
+  const ux = dx / L, uy = dy / L, h = w / 2, nx = -uy * h, ny = ux * h;
+  if (pd) {
+    const qx = -pd.y * h, qy = pd.x * h;
+    cgTri(x1, y1, x1 + qx, y1 + qy, x1 + nx, y1 + ny);
+    cgTri(x1, y1, x1 - qx, y1 - qy, x1 - nx, y1 - ny);
+  }
+  const n = Math.max(1, Math.ceil(L / 8));
+  for (let i = 0; i < n; i++) {
+    const ax = x1 + dx * i / n, ay = y1 + dy * i / n, bx = x1 + dx * (i + 1) / n, by = y1 + dy * (i + 1) / n;
+    cgTri(ax + nx, ay + ny, ax - nx, ay - ny, bx - nx, by - ny);
+    cgTri(ax + nx, ay + ny, bx - nx, by - ny, bx + nx, by + ny);
+  }
+  return { x: ux, y: uy };
+}
+function cgNet() { return CG.n * CG.cell * CG.cell + S.covAdj; }
+/* rebuild the grid from the stored segments (after loading a field or session) */
+function cgRebuild() {
+  cgClear();
+  let prev = null, pd = null;
+  for (const s of S.cov) {
+    const cont = prev && prev.w === s.w && Math.abs(s.x1 - prev.x2) < 0.02 && Math.abs(s.y1 - prev.y2) < 0.02;
+    pd = cgSwath(s.x1, s.y1, s.x2, s.y2, s.w, cont ? pd : null);
+    prev = s;
+  }
+}
+function covReset() {
+  S.cov = []; S.covArea = 0; S.covNet = 0; S.covAdj = 0; S.covOpen = false; S.covDir = null; S.covMid = [];
+  S.lastCov = S.pos ? { x: S.pos.x, y: S.pos.y } : null;
+  cgClear();
+}
+/* one more painted piece, from the last coverage point to here */
+function covAdd(x1, y1, x2, y2, w) {
+  S.covArea += hyp(x2 - x1, y2 - y1) * w;
+  S.covDir = cgSwath(x1, y1, x2, y2, w, S.covOpen ? S.covDir : null);
+  S.covNet = cgNet();
+  const L = S.cov.length ? S.cov[S.cov.length - 1] : null;
+  if (S.covOpen && L && L.w === w) {
+    // stretch the last segment to the new point if every point it replaces stays on the line
+    const ex = x2 - L.x1, ey = y2 - L.y1, el = hyp(ex, ey);
+    let ok = el > 1e-6 && el <= COV_MAXSEG;
+    if (ok) {
+      const on = (px, py) => {
+        const tt = ((px - L.x1) * ex + (py - L.y1) * ey) / (el * el);
+        return tt >= 0 && tt <= 1 && Math.abs((px - L.x1) * ey - (py - L.y1) * ex) / el <= COV_TOL;
+      };
+      ok = on(L.x2, L.y2);
+      for (let i = 0; ok && i < S.covMid.length; i += 2) ok = on(S.covMid[i], S.covMid[i + 1]);
+    }
+    if (ok) { S.covMid.push(L.x2, L.y2); L.x2 = x2; L.y2 = y2; return; }
+    S.cov.push({ x1: L.x2, y1: L.y2, x2, y2, w }); S.covMid = [];
+    return;
+  }
+  S.cov.push({ x1, y1, x2, y2, w }); S.covMid = [];
+}
+function updateCoverage() {
+  if (!S.pos) { S.lastCov = null; S.covOpen = false; return; }
+  if (!S.work || !S.lastCov) { S.lastCov = { x: S.pos.x, y: S.pos.y }; S.covOpen = false; return; }
+  const d = hyp(S.pos.x - S.lastCov.x, S.pos.y - S.lastCov.y);
+  if (d >= 50) { S.lastCov = { x: S.pos.x, y: S.pos.y }; S.covOpen = false; return; }   // too far to be one strip
+  if (d < COV_STEP || S.speed < COV_MIN_V) return;
+  covAdd(S.lastCov.x, S.lastCov.y, S.pos.x, S.pos.y, S.width);
+  if (S.cov.length > 250000) S.cov.splice(0, 50000);
+  S.lastCov = { x: S.pos.x, y: S.pos.y }; S.covOpen = true;
+  S.dirty = true;
 }
 
 /* ================= Headland warning ================= */
@@ -883,8 +1028,8 @@ function checkHeadland() {
 
 /* ================= Job time ================= */
 function tickJob() {
-  const now = Date.now();
-  if (S.job.lastTick != null && S.work) S.job.workMs += Math.min(now - S.job.lastTick, 5000);
+  const now = wallMs();
+  if (S.job.lastTick != null && S.work) S.job.workMs += clamp(now - S.job.lastTick, 0, 5000);
   S.job.lastTick = now;
 }
 
@@ -899,6 +1044,14 @@ function resize() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 }
 window.addEventListener("resize", () => { resize(); render(); });
+// the map area also changes size when the hint line above it wraps to two lines on a narrow phone:
+// redraw at the new size, or the map (and taps on it) would be squashed by that much
+try {
+  new ResizeObserver(() => {
+    const r = canvas.getBoundingClientRect();
+    if (Math.abs(r.width - CW) > 0.5 || Math.abs(r.height - CH) > 0.5) { resize(); render(); }
+  }).observe($("mapWrap"));
+} catch (e) {}
 
 function viewCenterPt() { return S.view.center || S.pos; }
 function basis() {
@@ -1117,7 +1270,7 @@ function drawVignette() {
 }
 function drawIdle() {
   ctx.fillStyle = "#8b98a5"; ctx.font = "600 15px -apple-system, sans-serif"; ctx.textAlign = "center";
-  ctx.fillText("…", CW / 2, CH / 2);
+  ctx.fillText(S.mode === "gps" ? t("gpsWait") : "…", CW / 2, CH / 2);
 }
 function drawGrid(B) {
   const minor = S.scale > 6 ? 10 : (S.scale > 1.5 ? 50 : 100);
@@ -1150,19 +1303,28 @@ function drawBoundary(B) {
   ctx.stroke(); ctx.setLineDash([]);
 }
 function drawCoverage(B) {
-  if (!S.cov.length) return;
-  const r = viewRadius();
+  const tail = S.work && S.covOpen && S.lastCov && S.pos;      // the strip being painted runs up to the implement
+  if (!S.cov.length && !tail) return;
+  const r = viewRadius(), cx = B.c.x, cy = B.c.y;
   ctx.strokeStyle = "rgba(47,163,82,0.5)";
-  ctx.lineWidth = Math.max(1.5, S.width * S.scale);
-  ctx.lineCap = "round"; ctx.lineJoin = "round";
-  ctx.beginPath();
+  // square ends and bevelled corners: the paint is exactly the ground the implement swept, no rounded overhang
+  ctx.lineCap = "butt"; ctx.lineJoin = "bevel";
+  let curW = -1, open = false, ex = NaN, ey = NaN;
+  const setW = w => { if (open) ctx.stroke(); curW = w; ctx.lineWidth = Math.max(1.5, w * S.scale); ctx.beginPath(); open = true; ex = NaN; };
   for (let i = 0; i < S.cov.length; i++) {
-    const s = S.cov[i];
-    if (Math.abs(s.x1 - B.c.x) > r + S.width && Math.abs(s.y1 - B.c.y) > r + S.width) continue;
-    const p1 = w2s(s.x1, s.y1, B), p2 = w2s(s.x2, s.y2, B);
-    ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y);
+    const s = S.cov[i], m = r + s.w / 2;
+    if (Math.max(s.x1, s.x2) < cx - m || Math.min(s.x1, s.x2) > cx + m || Math.max(s.y1, s.y2) < cy - m || Math.min(s.y1, s.y2) > cy + m) { ex = NaN; continue; }
+    if (s.w !== curW) setW(s.w);
+    if (!(Math.abs(s.x1 - ex) < 0.02 && Math.abs(s.y1 - ey) < 0.02)) { const p1 = w2s(s.x1, s.y1, B); ctx.moveTo(p1.x, p1.y); }
+    const p2 = w2s(s.x2, s.y2, B); ctx.lineTo(p2.x, p2.y);
+    ex = s.x2; ey = s.y2;
   }
-  ctx.stroke();
+  if (tail) {
+    if (S.width !== curW) setW(S.width);
+    if (!(Math.abs(S.lastCov.x - ex) < 0.02 && Math.abs(S.lastCov.y - ey) < 0.02)) { const p1 = w2s(S.lastCov.x, S.lastCov.y, B); ctx.moveTo(p1.x, p1.y); }
+    const p2 = w2s(S.pos.x, S.pos.y, B); ctx.lineTo(p2.x, p2.y);
+  }
+  if (open) ctx.stroke();
 }
 function drawGuidance(B) {
   const g = S.guid;
@@ -1291,24 +1453,35 @@ function drawNorth(B) {
 /* ================= HUD ================= */
 function updateHud() {
   $("chipSpeed").textContent = (S.speed * 3.6).toFixed(1);
-  $("chipArea").textContent = (S.covArea / 10000).toFixed(2);
+  $("chipArea").textContent = (S.covNet / 10000).toFixed(2);
   $("chipPass").textContent = S.guid ? passLabel(S.guid.n) : "–";
   $("chipWidth").textContent = S.width.toFixed(1);
   const gw = $("chipGpsWrap"), gv = $("chipGps"), gl = $("chipGpsLbl");
-  if (S.mode === "demo") { gv.textContent = "SIM"; gl.textContent = "demo"; gw.classList.remove("alert"); }
-  else if (S.acc == null) { gv.textContent = "–"; gl.textContent = "GPS"; gw.classList.remove("alert"); }
-  else { gv.textContent = "±" + Math.round(S.acc) + "m"; gl.textContent = "GPS"; gw.classList.toggle("alert", S.acc > 10); }
+  let gcls = "";
+  gl.textContent = "GPS";
+  const fmtAcc = a => "±" + (a < 0.95 ? a.toFixed(1) : Math.round(a)) + "m";
+  if (S.mode === "demo") { gv.textContent = "SIM"; gl.textContent = "demo"; }
+  else if (S.mode !== "gps") gv.textContent = "–";
+  else if (GPS.state === "lost") { gv.textContent = t("gpsNo"); gcls = "alert"; }
+  else if (GPS.state === "wait") { gv.textContent = GPS.rawAcc != null ? fmtAcc(GPS.rawAcc) : "…"; gcls = (GPS.rawAcc != null || GPS.denied) ? "alert" : ""; }
+  else { gv.textContent = fmtAcc(GPS.acc); gcls = GPS.state === "bad" ? "alert" : (GPS.state === "weak" ? "warnc" : ""); }
+  gw.classList.toggle("alert", gcls === "alert"); gw.classList.toggle("warnc", gcls === "warnc");
+  // while driving from A to B, show how long the line is: a longer line points straighter
+  if (S.abStage === 1 && S.gmode === "ab" && S.ab.a && S.pos && !S.draw.on && !S.bnd.rec && !S.curve.rec) {
+    const len = hyp(S.pos.x - S.ab.a.x, S.pos.y - S.ab.a.y);
+    $("abSub").textContent = Math.round(len) + " m" + (len < 100 ? " · " + t("abLonger") : " ✓");
+  }
   const cf = $("chipField");
   if (S.bnd.closed && S.bnd.area > 0) {
     cf.classList.remove("hide");
-    const pct = clamp(S.covArea / S.bnd.area * 100, 0, 999);
+    const pct = clamp(S.covNet / S.bnd.area * 100, 0, 999);
     $("chipFieldV").textContent = (S.bnd.area / 10000).toFixed(1) + " ha · " + Math.round(pct) + "%";
     $("chipFieldL").textContent = S.lang === "es" ? "lote" : "field";
   } else cf.classList.add("hide");
 }
 
 /* ================= Main update ================= */
-function onPosition(x, y, headingRad, speedMs, acc) {
+function onPosition(x, y, headingRad, speedMs, acc, quiet) {
   const prev = S.pos;
   S.rawPos = { x, y };
   S.pos = { x, y };
@@ -1320,60 +1493,255 @@ function onPosition(x, y, headingRad, speedMs, acc) {
   if (speedMs != null) S.speed = speedMs;
   else if (prev) S.speed = S.speed * 0.6 + hyp(x - prev.x, y - prev.y) * 0.4;
   S.acc = acc;
-  if (S.bnd.rec) recBoundaryPoint();
-  if (S.curve.rec) recCurvePoint();
-  S.guid = computeGuidance();
-  updateCoverage();
+  const live = S.mode !== "gps" || gpsLive();        // is the position good enough to record with?
+  if (live && S.bnd.rec) recBoundaryPoint();
+  if (live && S.curve.rec) recCurvePoint();
+  S.guid = (S.mode === "gps" && GPS.state === "lost") ? null : computeGuidance();
+  if (live) updateCoverage();
   tickJob();
-  checkHeadland();
+  if (live) checkHeadland(); else $("chipHead").classList.add("hide");
   updateLightbar();
   updateHud();
-  render();
+  if (!quiet) render();
 }
 
-/* ================= GPS mode (with smoothing) ================= */
-const FLT = { x: null, y: null, h: null };
-function smoothGps(x, y) {
-  if (FLT.x == null || hyp(x - FLT.x, y - FLT.y) > 12) { FLT.x = x; FLT.y = y; }
-  else { FLT.x += 0.55 * (x - FLT.x); FLT.y += 0.55 * (y - FLT.y); }
-  return { x: FLT.x, y: FLT.y };
+/* ================= GPS filter =================
+   Works on the local east/north plane (metres). Two modes, picked per fix:
+   A) the phone reports speed and course (iPhone, Android): a constant-velocity Kalman filter.
+      - each position fix is weighted by the accuracy the phone reports for it
+      - the phone's Doppler speed/course, much steadier than position differences, carries the track
+        between fixes, so the shown position has no built-in lag and stays steady from fix to fix
+   B) no speed/course (laptops, some browsers): the plain smoothing the app always had.
+   In both modes a fix that lands further away than the filter can explain is skipped (three in a row
+   re-anchor it), and if the phone's accuracy figure proves optimistic, fixes are trusted less (rs).
+   Both axes share one covariance because the measurement noise is the same in every direction. */
+const GF = {
+  SIG_A: 1.0,     // m/s2: how hard the machine may accelerate or turn between fixes
+  SIG_V: 0.6,     // m/s: trust in the phone's speed/course
+  POS_K: 0.5,     // position noise as a share of the accuracy the phone reports
+  GATE: 7,        // chi-square (2 dof) limit for a position jump
+  ACC_MAX: 100,   // m: anything worse is network positioning, not satellites; never used
+  GAP_S: 6,       // s: after a silence this long the filter restarts from the next fix
+  EMA: 0.55,      // mode B smoothing factor (the pre-2.5 value)
+};
+function gfNew() { return { ok: false, x: 0, y: 0, vx: 0, vy: 0, pxx: 0, pxv: 0, pvv: 0, t: 0, rej: 0, rs: 1, hasV: false, nov: 0, b: false }; }
+function gfInit(F, m, zv, R) {
+  F.ok = true; F.x = m.x; F.y = m.y; F.vx = zv ? zv.x : 0; F.vy = zv ? zv.y : 0;
+  F.pxx = R; F.pxv = 0; F.pvv = zv ? GF.SIG_V * GF.SIG_V : 9;
+  F.t = m.t; F.rej = 0; F.rs = 1; F.hasV = !!zv; F.nov = zv ? 0 : 3; F.b = false;
 }
-function smoothHeading(hNew) {
-  if (FLT.h == null) { FLT.h = hNew; return hNew; }
-  let d = hNew - FLT.h;
-  while (d > Math.PI) d -= 2 * Math.PI;
-  while (d < -Math.PI) d += 2 * Math.PI;
-  FLT.h += 0.5 * d;
-  while (FLT.h > Math.PI) FLT.h -= 2 * Math.PI;
-  while (FLT.h < -Math.PI) FLT.h += 2 * Math.PI;
-  return FLT.h;
+/* m = { x, y, acc, speed|null (m/s), course|null (rad, clockwise from north), t (s) }
+   returns "init" | "ok" | "skip" (jump ignored) | "dup" | "coarse" */
+function gfUpdate(F, m) {
+  if (!(m.acc <= GF.ACC_MAX)) return "coarse";
+  const sig = Math.max(m.acc * GF.POS_K, 0.02);
+  const spOk = m.speed != null && m.speed >= 0 && m.speed < 60;
+  let zv = null;
+  if (spOk) {
+    if (m.speed < 0.3) zv = { x: 0, y: 0 };                                   // the phone says it is standing still
+    else if (m.course != null) zv = { x: m.speed * Math.sin(m.course), y: m.speed * Math.cos(m.course) };
+  }
+  if (!F.ok) { gfInit(F, m, zv, sig * sig); return "init"; }
+  const dt = m.t - F.t;
+  if (!(dt > 0.02)) return "dup";
+  if (dt > GF.GAP_S) { gfInit(F, m, zv, sig * sig); return "init"; }
+  F.nov = spOk ? 0 : F.nov + 1;
+  F.hasV = F.nov < 3;                                                         // three fixes without speed -> mode B
+  F.t = m.t;
+  if (!F.hasV) {
+    // ---- mode B: smooth the position, estimate velocity from how the smoothed position moves
+    // (the smoothed point trails a moving machine, so the jump limit grows with speed)
+    const ix = m.x - F.x, iy = m.y - F.y, lim = Math.max(12, 3 * m.acc) + 2 * hyp(F.vx, F.vy) * dt;
+    if (ix * ix + iy * iy > lim * lim) {
+      if (++F.rej >= 3) { gfInit(F, m, null, sig * sig); return "init"; }
+      return "skip";
+    }
+    F.rej = 0; F.b = true;
+    const a = GF.EMA * Math.min(1, 100 / (m.acc * m.acc));                    // poor fixes (worse than ±10 m) move it less
+    const nx = F.x + a * ix, ny = F.y + a * iy;
+    F.vx += 0.4 * ((nx - F.x) / dt - F.vx); F.vy += 0.4 * ((ny - F.y) / dt - F.vy);
+    F.x = nx; F.y = ny;
+    return "ok";
+  }
+  if (F.b) { gfInit(F, m, zv, sig * sig); return "init"; }                     // speed/course are back: restart mode A from this fix
+  // ---- mode A: predict
+  const q = GF.SIG_A * GF.SIG_A, dt2 = dt * dt;
+  F.x += F.vx * dt; F.y += F.vy * dt;
+  F.pxx += 2 * dt * F.pxv + dt2 * F.pvv + q * dt2 * dt2 / 4;
+  F.pxv += dt * F.pvv + q * dt2 * dt / 2;
+  F.pvv += q * dt2;
+  // velocity (Doppler) update
+  if (zv) {
+    const Sv = F.pvv + GF.SIG_V * GF.SIG_V, kp = F.pxv / Sv, kv = F.pvv / Sv;
+    const ix = zv.x - F.vx, iy = zv.y - F.vy;
+    F.x += kp * ix; F.y += kp * iy; F.vx += kv * ix; F.vy += kv * iy;
+    F.pxx -= kp * F.pxv; F.pxv *= (1 - kv); F.pvv *= (1 - kv);
+  }
+  // position update, gated
+  const R = sig * sig * F.rs, Sp = F.pxx + R;
+  const ix = m.x - F.x, iy = m.y - F.y;
+  const d2 = (ix * ix + iy * iy) / Sp;
+  F.rs = clamp(F.rs * (1 + 0.1 * (Math.min(d2, 12) / 2 - 1)), 1, 25);          // jumps too big for the claimed accuracy -> trust less
+  if (d2 > GF.GATE) {
+    if (++F.rej >= 3) { gfInit(F, m, zv, sig * sig); return "init"; }
+    return "skip";
+  }
+  F.rej = 0;
+  const kp = F.pxx / Sp, kv = F.pxv / Sp;
+  F.x += kp * ix; F.y += kp * iy; F.vx += kv * ix; F.vy += kv * iy;
+  F.pvv -= kv * F.pxv; F.pxv *= (1 - kp); F.pxx *= (1 - kp);
+  return "ok";
+}
+
+/* ================= GPS mode =================
+   Each fix from the phone goes through the filter above. Between fixes (the phone sends about one a second)
+   a 10 Hz tick carries the position forward on the measured velocity, so the lightbar moves smoothly and
+   shows where the machine is now, not where it was at the last fix. */
+const GPS_Q = {
+  WEAK: 10,       // m: reported accuracy worse than this shows amber
+  BAD: 30,        // m: worse than this shows red; coverage, recording and A/B marking wait
+  LOST_S: 3.5,    // s without a fix: signal lost
+  COAST_S: 1.5,   // s: longest the position is carried forward without a new fix
+  HDG_TAU: 1.0,   // s: smoothing of the heading shown on the map (shortens automatically in a turn)
+  BLEND_S: 0.4,   // s: a correction from a new fix is eased in over about this long
+};
+const GPS = { log: null };
+let gpsTimer = null;
+function gpsReset() {
+  Object.assign(GPS, { F: gfNew(), tF: 0, lastTs: null, lastArr: null, arr: 0, accs: [], acc: null, rawAcc: null,
+    state: "wait", denied: false, t0: clockMs(), course: null, hdg: null, lastTick: null, ox: 0, oy: 0, sx: null, sy: null, sh: 0, idleDrawn: false });
+}
+gpsReset();
+function gpsLive() { return GPS.state === "ok" || GPS.state === "weak"; }
+/* what to tell the driver when the GPS is the problem (null when it is fine) */
+function gpsHint() {
+  if (S.mode !== "gps") return null;
+  if (GPS.denied) return t("gpsDenied");
+  if (GPS.state === "wait") return (GPS.rawAcc != null && GPS.rawAcc > GF.ACC_MAX && clockMs() - GPS.t0 > 8000) ? t("gpsCoarse") : t("gpsWait");
+  if (GPS.state === "lost") return t("gpsLost");
+  if (GPS.state === "bad") return t("gpsWeak").replace("{n}", Math.round(GPS.acc));
+  return null;
+}
+function gpsOnFix(p) {
+  if (S.mode !== "gps" || !p || !p.coords) return;
+  const c = p.coords, now = clockMs(), ts = +p.timestamp;
+  if (!isFinite(c.latitude) || !isFinite(c.longitude)) return;
+  const acc = (c.accuracy > 0 && isFinite(c.accuracy)) ? c.accuracy : 15;
+  const speed = (c.speed != null && isFinite(c.speed) && c.speed >= 0) ? c.speed : null;
+  const course = (c.heading != null && isFinite(c.heading) && speed != null && speed > 0.5) ? c.heading * D2R : null;   // a course at crawl speed is noise
+  const logRow = GPS.log ? gpsLogRow(now, ts, c, acc, speed) : null;
+  GPS.rawAcc = acc; GPS.denied = false;
+  if (acc > GF.ACC_MAX) { if (logRow) logRow.push("coarse"); gpsTick(now); return; }   // network-grade fix: never used
+  // time since the previous fix: the phone's own timestamps when they make sense, our clock otherwise
+  let dt = 1;
+  if (GPS.lastArr != null) {
+    const dArr = (now - GPS.lastArr) / 1000, dTs = (ts - GPS.lastTs) / 1000;
+    if (dTs === 0 && dArr < 0.5) { if (logRow) logRow.push("dup"); return; }             // same fix delivered twice
+    dt = (dTs > 0.02 && dTs < 30 && Math.abs(dTs - dArr) < 2) ? dTs : dArr;
+  }
+  if (!S.origin) S.origin = mkOrigin(c.latitude, c.longitude);
+  const xy = llToXY(c.latitude, c.longitude), F = GPS.F;
+  let before = null;                                                                    // where the screen has the machine right now
+  if (F.ok && F.hasV) { const a = clamp((now - GPS.arr) / 1000, 0, GPS_Q.COAST_S); before = { x: F.x + F.vx * a + GPS.ox, y: F.y + F.vy * a + GPS.oy }; }
+  const res = gfUpdate(F, { x: xy.x, y: xy.y, acc, speed, course, t: GPS.tF + dt });
+  if (logRow) logRow.push(res);
+  if (res === "dup") return;
+  GPS.tF += dt; GPS.lastTs = ts; GPS.lastArr = now; GPS.arr = now;
+  if (res !== "skip") {
+    GPS.accs.push(acc); if (GPS.accs.length > 3) GPS.accs.shift();
+    GPS.acc = GPS.accs.slice().sort((a, b) => a - b)[GPS.accs.length >> 1];             // median of the last three
+  }
+  // ease the correction in instead of jumping (a re-anchor or a big correction is applied at once)
+  GPS.ox = 0; GPS.oy = 0;
+  if (before && res !== "init" && F.hasV) {
+    const ox = before.x - F.x, oy = before.y - F.y;
+    if (hyp(ox, oy) < 3) { GPS.ox = ox; GPS.oy = oy; }
+  }
+  gpsTick(now);
+}
+function gpsOnError(err) {
+  if (S.mode !== "gps") return;
+  if (err && err.code === 1) GPS.denied = true;      // blocked: nothing will arrive until location is allowed
+  gpsTick(clockMs());                                // a timeout or "unavailable" just means: still waiting
+}
+function gpsTick(now) {
+  if (S.mode !== "gps") return;
+  const F = GPS.F, prev = GPS.state;
+  const dtk = GPS.lastTick != null ? clamp((now - GPS.lastTick) / 1000, 0, 5) : 0;
+  GPS.lastTick = now;
+  if (!F.ok) {
+    GPS.state = "wait";
+    updateLightbar(); updateHud();
+    if (!GPS.idleDrawn) { GPS.idleDrawn = true; render(); }
+    return;
+  }
+  const age = (now - GPS.arr) / 1000;
+  GPS.state = age > GPS_Q.LOST_S ? "lost" : (GPS.acc > GPS_Q.BAD ? "bad" : (GPS.acc > GPS_Q.WEAK ? "weak" : "ok"));
+  const dec = Math.exp(-dtk / GPS_Q.BLEND_S); GPS.ox *= dec; GPS.oy *= dec;
+  const ahead = F.hasV ? clamp(age, 0, GPS_Q.COAST_S) : 0;
+  const x = F.x + F.vx * ahead + GPS.ox, y = F.y + F.vy * ahead + GPS.oy;
+  const spd = hyp(F.vx, F.vy);
+  // course over ground, held while too slow to know it. Without the phone's own speed/course it is only
+  // taken from good fixes, so the position settling after a poor start is not mistaken for travel.
+  if (F.hasV ? spd > 0.5 : (spd > 0.9 && GPS.state === "ok")) GPS.course = Math.atan2(F.vx, F.vy);
+  if (GPS.course != null) {
+    // the heading on screen follows the course: gently for small wobbles, fast once it is clearly turning
+    if (GPS.hdg == null) GPS.hdg = GPS.course;
+    else { const dh = wrapPi(GPS.course - GPS.hdg), tau = GPS_Q.HDG_TAU / (1 + (dh / 0.12) * (dh / 0.12)); GPS.hdg = wrapPi(GPS.hdg + (1 - Math.exp(-dtk / tau)) * dh); }
+  }
+  const hd = GPS.hdg != null ? GPS.hdg : S.heading;
+  const shown = (GPS.state === "lost" || spd < 0.15) ? 0 : spd;
+  const still = GPS.sx != null && prev === GPS.state && hyp(x - GPS.sx, y - GPS.sy) < 0.02 && Math.abs(wrapPi(hd - GPS.sh)) < 0.003;
+  if (!still) { GPS.sx = x; GPS.sy = y; GPS.sh = hd; }
+  onPosition(x, y, hd, shown, GPS.acc, still);         // "still": nothing moved on screen, skip the redraw
+  // two low beeps when the signal goes, or when it turns too poor to paint while WORK is on
+  if (prev !== GPS.state && S.beep && (GPS.state === "lost" || (GPS.state === "bad" && S.work))) { beep(440); setTimeout(() => beep(440), 260); }
 }
 function startGps() {
-  if (!("geolocation" in navigator)) { setHint("No GPS in this browser", 4000); return; }
+  if (!("geolocation" in navigator)) { setHint(t("gpsNone"), 4000); return; }
   if (window.isSecureContext === false) { startDemo(); return; }
-  S.mode = "gps";
+  if (S.mode === "gps" && S.watchId != null) { closeSetup(); return; }     // Job setup reopened mid-job: keep the GPS session running
+  if (S.mode === "demo") leaveMode();
+  S.mode = "gps"; S.origin = null; S.pos = null;
+  gpsReset();
   closeSetup();
   requestWake();
   offerResume();
-  S.watchId = navigator.geolocation.watchPosition(p => {
-    const c = p.coords;
-    if (!S.origin) S.origin = { lat: c.latitude, lon: c.longitude, coslat: Math.cos(c.latitude * D2R) };
-    const raw = llToXY(c.latitude, c.longitude);
-    const sm = smoothGps(raw.x, raw.y);
-    let h = null;
-    if (c.heading != null && !isNaN(c.heading) && (c.speed == null || c.speed > 0.4)) h = smoothHeading(c.heading * D2R);
-    onPosition(sm.x, sm.y, h, c.speed != null && !isNaN(c.speed) ? c.speed : null, c.accuracy);
-  }, err => {
-    $("xteHint").textContent = t("gpsErr") + (err && err.message ? err.message : "no fix") + t("gpsPerm");
-  }, { enableHighAccuracy: true, maximumAge: 500, timeout: 15000 });
+  S.watchId = navigator.geolocation.watchPosition(gpsOnFix, gpsOnError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  if (gpsTimer) clearInterval(gpsTimer);
+  gpsTimer = setInterval(() => { if (VCLOCK == null) gpsTick(clockMs()); }, 100);
+  updateLightbar(); updateHud(); render();
+}
+/* Leaving GPS for the demo or the demo for GPS: save that mode's job (each keeps its own session),
+   stop its position source and clear the screen, so the two never mix. */
+function resetJob() {
+  S.ab = { a: null, b: null }; S.abStage = 0; S.gmode = "ab";
+  S.curve = { rec: false, pts: [], tan: [], ready: false, lastIdx: 0 };
+  S.bnd = { rec: false, pts: [], closed: false, area: 0, step: 2 };
+  S.draw = { on: false, pts: [] }; S.view.center = null;
+  S.work = false; covReset(); S.lastCov = null;
+  S.guid = null; S.fieldName = null; S.job = { workMs: 0, lastTick: null }; S.dirty = false; S.speed = 0;
+  $("btnWork").classList.remove("workOn"); $("btnCenter").classList.add("hide");
+  updateAbBtn(); updateLightbar(); updateHud();
+}
+function leaveMode() {
+  saveSession();
+  if (S.watchId != null) { try { navigator.geolocation.clearWatch(S.watchId); } catch (e) {} S.watchId = null; }
+  if (gpsTimer) { clearInterval(gpsTimer); gpsTimer = null; }
+  if (simTimer) { clearInterval(simTimer); simTimer = null; }
+  S.sim.on = false; S.sim.auto = false; S.sim.steer = 0; S.sim.lockN = null;
+  $("simPad").classList.remove("show"); $("simAuto").classList.remove("on");
+  resetJob();
 }
 
 /* ================= Demo mode ================= */
 let simTimer = null;
 let simState = { x: 0, y: 0, h: 0.35 };
 function startDemo() {
+  if (S.mode === "demo") { closeSetup(); return; }      // Job setup reopened mid-demo: carry on
+  if (S.mode === "gps") leaveMode();
   S.mode = "demo";
-  if (!S.origin) S.origin = { lat: -17.23, lon: -62.9, coslat: Math.cos(-17.23 * D2R) };
+  if (!S.origin) S.origin = mkOrigin(DEMO_LL.lat, DEMO_LL.lon);
   S.pos = { x: simState.x, y: simState.y }; S.heading = simState.h; S.speed = 0;
   S.sim.on = true;
   closeSetup();
@@ -1412,31 +1780,39 @@ function startDemo() {
 }
 
 /* ================= Wake lock ================= */
+let wakeBound = false;
 async function requestWake() {
-  try {
-    if ("wakeLock" in navigator) {
-      S.wakeLock = await navigator.wakeLock.request("screen");
-      document.addEventListener("visibilitychange", async () => {
-        if (document.visibilityState === "visible" && S.wakeLock) {
-          try { S.wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
-        }
-      });
-    }
-  } catch (e) {}
+  if (!("wakeLock" in navigator)) return;
+  if (!wakeBound) {
+    wakeBound = true;       // one listener, however often a job is started: take the lock again whenever the app comes back
+    document.addEventListener("visibilitychange", async () => {
+      if (document.visibilityState === "visible" && S.mode) {
+        try { S.wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+      }
+    });
+  }
+  try { S.wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
 }
 
-/* ================= Fields: save / load / autosave ================= */
-function serializeField(name) {
+/* ================= Fields: save / load / autosave =================
+   Storage format (unchanged since v2.3, so any version of the app can open any save): points are metres on a
+   6371 km sphere around the field's own originLL. In memory the app works in the WGS84 frame of the current
+   session, so points are converted through lat/lon on the way in and out. */
+function toStore(x, y) { const l = llToLegacy(xyToLL(x, y), S.origin); return { x: r2(l.x), y: r2(l.y) }; }
+function serializeField(name, lite) {
+  const o = S.origin;
+  const cov = lite ? [] : (S.cov.length > 15000 ? covCompact(S.cov, 15000) : S.cov);
   return {
+    v: 25,
     name: name || S.fieldName || t("fieldDefault"),
     ts: Date.now(),
-    originLL: S.origin ? { lat: S.origin.lat, lon: S.origin.lon } : null,
+    originLL: { lat: o.lat, lon: o.lon },
     op: S.op, width: S.width, rate: S.rate, gmode: S.gmode,
-    ab: (S.abStage === 2 && S.ab.a && S.ab.b) ? { a: { x: r2(S.ab.a.x), y: r2(S.ab.a.y) }, b: { x: r2(S.ab.b.x), y: r2(S.ab.b.y) } } : null,
-    bnd: S.bnd.closed ? { pts: S.bnd.pts.map(p => ({ x: r2(p.x), y: r2(p.y) })), area: r2(S.bnd.area) } : null,
-    curve: S.curve.ready ? { pts: S.curve.pts.map(p => ({ x: r2(p.x), y: r2(p.y) })) } : null,
-    cov: decimate(S.cov, 15000).map(s => ({ x1: r2(s.x1), y1: r2(s.y1), x2: r2(s.x2), y2: r2(s.y2) })),
-    covArea: r2(S.covArea),
+    ab: (S.abStage === 2 && S.ab.a && S.ab.b) ? { a: toStore(S.ab.a.x, S.ab.a.y), b: toStore(S.ab.b.x, S.ab.b.y) } : null,
+    bnd: S.bnd.closed ? { pts: S.bnd.pts.map(p => toStore(p.x, p.y)), area: r2(S.bnd.area) } : null,
+    curve: S.curve.ready ? { pts: S.curve.pts.map(p => toStore(p.x, p.y)) } : null,
+    cov: cov.map(s => { const a = toStore(s.x1, s.y1), b = toStore(s.x2, s.y2); return { x1: a.x, y1: a.y, x2: b.x, y2: b.y, w: s.w === S.width ? undefined : s.w }; }),
+    covArea: r2(S.covArea), covNet: r2(S.covNet),
     workMs: S.job.workMs,
   };
 }
@@ -1446,42 +1822,91 @@ function decimate(arr, max) {
   for (let i = 0; i < arr.length; i += step) out.push(arr[i]);
   return out;
 }
+/* Douglas-Peucker without recursion: indexes of the points to keep */
+function dpKeep(pts, tol) {
+  const keep = new Uint8Array(pts.length); keep[0] = 1; keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const ex = pts[b].x - pts[a].x, ey = pts[b].y - pts[a].y, el = hyp(ex, ey) || 1e-9;
+    let far = -1, fd = tol;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs((pts[i].x - pts[a].x) * ey - (pts[i].y - pts[a].y) * ex) / el;
+      if (d > fd) { fd = d; far = i; }
+    }
+    if (far > 0) { keep[far] = 1; stack.push([a, far], [far, b]); }
+  }
+  return keep;
+}
+/* A very large job: thin each continuous strip a little more until the save fits (never drops a strip) */
+function covCompact(segs, max) {
+  for (const tol of [0.3, 0.6, 1.2, 2.5]) {
+    const out = [];
+    let pts = null, w = 0;
+    const flush = () => {
+      if (!pts) return;
+      const keep = dpKeep(pts, tol);
+      let last = 0;
+      for (let i = 1; i < pts.length; i++) if (keep[i]) { out.push({ x1: pts[last].x, y1: pts[last].y, x2: pts[i].x, y2: pts[i].y, w }); last = i; }
+      pts = null;
+    };
+    for (const s of segs) {
+      const e = pts && pts[pts.length - 1];
+      if (e && w === s.w && Math.abs(s.x1 - e.x) < 0.02 && Math.abs(s.y1 - e.y) < 0.02) pts.push({ x: s.x2, y: s.y2 });
+      else { flush(); pts = [{ x: s.x1, y: s.y1 }, { x: s.x2, y: s.y2 }]; w = s.w; }
+    }
+    flush();
+    if (out.length <= max) return out;
+  }
+  return decimate(segs, max);
+}
 function applyField(f) {
   if (!f || !S.origin) return false;
-  let dx = 0, dy = 0;
-  if (f.originLL) {
-    dx = (f.originLL.lon - S.origin.lon) * D2R * RE * S.origin.coslat;
-    dy = (f.originLL.lat - S.origin.lat) * D2R * RE;
-    if (hyp(dx, dy) > 50000) return false; // >50 km away: wrong field for this location
-  }
-  const tp = p => ({ x: p.x + dx, y: p.y + dy });
-  S.fieldName = f.name || null;
+  const fo = f.originLL;
+  const tp = fo ? ((x, y) => { const ll = legacyToLL({ x, y }, fo); return llToXY(ll.lat, ll.lon); }) : ((x, y) => ({ x, y }));
+  if (fo) { const d = llToXY(fo.lat, fo.lon); if (hyp(d.x, d.y) > 50000) return false; }   // >50 km away: wrong field for this location
+  S.fieldName = (f.name && f.name !== "__session") ? f.name : null;
   S.op = f.op || S.op; S.width = f.width || S.width; S.rate = f.rate || 0;
   S.gmode = f.gmode === "curve" && f.curve ? "curve" : "ab";
-  if (f.ab) { S.ab = { a: tp(f.ab.a), b: tp(f.ab.b) }; S.abStage = 2; } else { S.ab = { a: null, b: null }; S.abStage = 0; }
-  if (f.bnd && f.bnd.pts) { S.bnd = { rec: false, pts: f.bnd.pts.map(tp), closed: true, area: f.bnd.area || polyArea(f.bnd.pts) }; }
-  else S.bnd = { rec: false, pts: [], closed: false, area: 0 };
-  if (f.curve && f.curve.pts) { S.curve = { rec: false, pts: f.curve.pts.map(tp), tan: [], ready: true, lastIdx: 0 }; buildCurveTangents(); }
+  if (f.ab) { S.ab = { a: tp(f.ab.a.x, f.ab.a.y), b: tp(f.ab.b.x, f.ab.b.y) }; S.abStage = 2; } else { S.ab = { a: null, b: null }; S.abStage = 0; }
+  if (f.bnd && f.bnd.pts) { const pts = f.bnd.pts.map(p => tp(p.x, p.y)); S.bnd = { rec: false, pts, closed: true, area: polyArea(pts), step: 2 }; }
+  else S.bnd = { rec: false, pts: [], closed: false, area: 0, step: 2 };
+  if (f.curve && f.curve.pts) { S.curve = { rec: false, pts: f.curve.pts.map(p => tp(p.x, p.y)), tan: [], ready: true, lastIdx: 0 }; buildCurveTangents(); }
   else S.curve = { rec: false, pts: [], tan: [], ready: false, lastIdx: 0 };
-  S.cov = (f.cov || []).map(s => ({ x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy }));
+  const fw = f.width || S.width;
+  S.cov = (f.cov || []).map(s => { const a = tp(s.x1, s.y1), b = tp(s.x2, s.y2); return { x1: a.x, y1: a.y, x2: b.x, y2: b.y, w: s.w || fw }; });
+  if (!f.v) {
+    // saves from before v2.5 thinned big jobs by dropping segments: close the small holes that left in a strip
+    for (let i = 1; i < S.cov.length; i++) {
+      const p = S.cov[i - 1], s = S.cov[i], g = hyp(s.x1 - p.x2, s.y1 - p.y2);
+      if (g > 0.02 && g < 8) { s.x1 = p.x2; s.y1 = p.y2; }
+    }
+  }
   S.covArea = f.covArea || 0;
+  S.covOpen = false; S.covDir = null; S.covMid = []; S.covAdj = 0;
+  cgRebuild();
+  // if the stored strips no longer account for the area on record (coverage left out of a save), keep the recorded figure
+  const net = cgNet(), want = f.covNet != null ? f.covNet : S.covArea;
+  if (net < (f.covNet != null ? 0.97 : 0.85) * want) S.covAdj = want - net;
+  S.covNet = cgNet();
   S.job.workMs = f.workMs || 0;
   S.lastCov = null; S.sim.lockN = null;
-  if (S.abStage === 2 || S.curve.ready) $("btnWork").disabled = false;
   buildOpGrid(); updateWidthUI(); updateRateUI(); updateAbBtn();
   S.guid = computeGuidance();
   updateLightbar(); updateHud(); render();
   return true;
 }
 function saveFieldAs() {
-  let name = null;
-  try { name = window.prompt(t("namePrompt"), S.fieldName || t("fieldDefault") + " 1"); } catch (e) {}
-  if (name === null) name = S.fieldName || t("fieldDefault") + " " + (loadFieldsIndex().length + 1);
+  if (!S.origin) { setHint(t("gpsWait"), 3000); return; }
+  const def = S.fieldName || t("fieldDefault") + " " + (loadFieldsIndex().length + 1);
+  let name = def;
+  try { name = window.prompt(t("namePrompt"), def); } catch (e) { name = def; }   // no prompt in this browser: use the default name
+  if (name === null) return;                                                      // Cancel
   name = String(name).trim() || t("fieldDefault");
   const fields = loadFieldsIndex().filter(f => f.name !== name);
   fields.unshift(serializeField(name));
   if (fields.length > 30) fields.length = 30;
-  store.set("fields", fields);
+  if (!store.set("fields", fields)) { setHint(t("storeFull"), 7000); return; }
   S.fieldName = name;
   setHint(t("hintSaved") + name, 3000);
 }
@@ -1496,8 +1921,9 @@ function renderFieldList() {
     const b = document.createElement("button"); b.className = "fLoad";
     const ha = f.bnd ? (f.bnd.area / 10000).toFixed(1) + " ha · " : "";
     const dte = new Date(f.ts || 0);
-    b.innerHTML = f.name + "<small>" + ha + dte.toLocaleDateString() + "</small>";
+    b.innerHTML = esc(f.name) + "<small>" + ha + dte.toLocaleDateString() + "</small>";
     b.onclick = () => {
+      if (!S.origin) { setHint(t("gpsWait"), 3000); return; }
       if (applyField(f)) { $("fieldsOverlay").classList.remove("show"); setHint(t("hintLoaded") + f.name, 3000); }
       else setHint("⚠ " + f.name + ": >50 km", 3500);
     };
@@ -1506,21 +1932,35 @@ function renderFieldList() {
     row.appendChild(b); row.appendChild(d); wrap.appendChild(row);
   });
 }
-/* autosave */
-setInterval(() => {
-  if (S.mode && S.dirty) { store.set("session", serializeField(S.fieldName || "__session")); S.dirty = false; }
-}, 20000);
+/* session autosave: GPS jobs and demo runs are kept apart, so trying the demo never replaces a real job */
+function sessKey() { return S.mode === "demo" ? "sessionDemo" : "session"; }
+function loadSession() {
+  const f = store.get(sessKey(), null);
+  // up to v2.3 demo runs were saved in the same slot: don't hand one to a real GPS job
+  if (f && S.mode === "gps" && f.originLL && f.originLL.lat === DEMO_LL.lat && f.originLL.lon === DEMO_LL.lon) return null;
+  return f;
+}
+let sessWarnAt = -1e12;
+function saveSession() {
+  if (!S.mode || !S.origin) return;
+  const nm = S.fieldName || "__session";
+  if (store.set(sessKey(), serializeField(nm))) { S.dirty = false; return; }
+  // the phone's storage for this app is full: keep at least the lines, the boundary and the totals, and say so
+  if (store.set(sessKey(), serializeField(nm, true))) S.dirty = false;
+  if (clockMs() - sessWarnAt > 300000) { sessWarnAt = clockMs(); setHint(t("storeFull"), 7000); }
+}
+setInterval(() => { if (S.mode && S.dirty) saveSession(); }, 20000);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden" && S.mode) store.set("session", serializeField(S.fieldName || "__session"));
+  if (document.visibilityState === "hidden" && S.mode) saveSession();
 });
 function resumeSession() {
-  const f = store.get("session", null);
-  if (!f) { setHint(t("hintNoSession"), 3000); return; }
-  if (applyField(f)) { if (f.name && f.name !== "__session") S.fieldName = f.name; setHint(t("hintRestored"), 3000); }
+  if (!S.origin) { setHint(t(S.mode === "gps" ? "gpsWait" : "hintNoSession"), 3000); return; }
+  const f = loadSession();
+  if (f && applyField(f)) setHint(t("hintRestored"), 3000);
   else setHint(t("hintNoSession"), 3000);
 }
 function offerResume() {
-  const f = store.get("session", null);
+  const f = loadSession();
   if (f && f.ts && Date.now() - f.ts < 36e5 * 24) setHint((S.lang === "es" ? "Menú → " : "Menu → ") + t("mResume"), 5000);
 }
 
@@ -1530,18 +1970,18 @@ function fmtHM(ms) {
   return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0");
 }
 function showSummary() {
-  const ha = S.covArea / 10000;
+  const ha = S.covNet / 10000;                      // ground covered, each spot counted once
   $("sumHa").textContent = ha.toFixed(2);
   $("sumTime").textContent = fmtHM(S.job.workMs);
   const hrs = S.job.workMs / 3.6e6;
   $("sumRate").textContent = hrs > 0.02 ? (ha / hrs).toFixed(1) : "–";
   const u = opDef().unit;
   if (S.rate > 0 && u) {
-    const total = S.rate * ha;
+    const total = S.rate * S.covArea / 10000;        // product goes on again where passes overlap
     $("sumApplied").textContent = total >= 1000 ? (total / 1000).toFixed(2) + (u === "L/ha" ? " m³" : " t") : Math.round(total) + " " + u.split("/")[0];
   } else $("sumApplied").textContent = "–";
   $("sumField").textContent = S.bnd.closed ? (S.bnd.area / 10000).toFixed(2) : "–";
-  $("sumPct").textContent = S.bnd.closed && S.bnd.area > 0 ? Math.round(clamp(S.covArea / S.bnd.area * 100, 0, 999)) + "%" : "–";
+  $("sumPct").textContent = S.bnd.closed && S.bnd.area > 0 ? Math.round(clamp(S.covNet / S.bnd.area * 100, 0, 999)) + "%" : "–";
   $("summaryOverlay").classList.add("show");
 }
 function kmlCoord(p) { const ll = xyToLL(p.x, p.y); return ll.lon.toFixed(7) + "," + ll.lat.toFixed(7) + ",0"; }
@@ -1595,6 +2035,38 @@ function exportKML() {
     document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
   } catch (e) { setHint("KML export failed", 3000); }
+}
+
+/* ================= GPS test log =================
+   Menu → GPS test log records every raw fix the phone sends (time, position, accuracy, speed, course) plus what
+   the filter did with it. Exported as a CSV, it shows how this particular phone behaves so the filter can be tuned to it. */
+function gpsLogRow(now, ts, c, acc, speed) {
+  const num = v => (v == null || !isFinite(v)) ? "" : r2(v);
+  const row = [Math.round(now), ts, c.latitude.toFixed(7), c.longitude.toFixed(7), r2(acc), speed == null ? "" : r2(speed), num(c.heading), num(c.altitude)];
+  if (GPS.log.length < 40000) GPS.log.push(row);
+  return row;
+}
+function updateLogBtn() { $("mGpsLog").textContent = t(GPS.log ? "mGpsLogStop" : "mGpsLog") + (GPS.log ? " (" + GPS.log.length + ")" : ""); $("mGpsLog").classList.toggle("sel", !!GPS.log); }
+function exportGpsLog(rows) {
+  if (!rows || !rows.length) { setHint(t("logEmpty"), 3000); return; }
+  const d = new Date(), p2 = n => String(n).padStart(2, "0");
+  const name = "gps-log-" + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + "-" + p2(d.getHours()) + p2(d.getMinutes()) + ".csv";
+  const csv = "# Rio Grande Guidance v2.5 | " + String(navigator.userAgent).replace(/[\r\n,]/g, " ") + "\n" +
+    "t_ms,gps_ts_ms,lat,lon,acc_m,speed_ms,course_deg,alt_m,filter\n" + rows.map(r => r.join(",")).join("\n") + "\n";
+  const save = () => {
+    try {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = name;
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    } catch (e) { setHint("Log export failed", 3000); }
+  };
+  // the share sheet (WhatsApp, e-mail, Files) where the phone offers it for files, a plain download otherwise
+  try {
+    const file = new File([csv], name, { type: "text/csv" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { navigator.share({ files: [file], title: name }).catch(e => { if (!e || e.name !== "AbortError") save(); }); return; }
+  } catch (e) {}
+  save();
 }
 
 /* ================= UI wiring ================= */
@@ -1655,7 +2127,7 @@ function finishDrawnBoundary() {
   const pts = S.draw.pts;
   if (pts.length === 0) { exitDraw(); return false; }
   if (pts.length < 3) { setHint(t("hintDrawMore")); return false; }
-  S.bnd = { rec: false, pts: pts.slice(), closed: true, area: polyArea(pts) };
+  S.bnd = { rec: false, pts: pts.slice(), closed: true, area: polyArea(pts), step: 2 };
   S.draw.on = false; S.dirty = true;
   setHint(t("hintDrawDone") + (S.bnd.area / 10000).toFixed(2) + " ha", 4000);
   updateAbBtn(); updateLightbar(); updateHud(); render();
@@ -1682,14 +2154,16 @@ function updateAbBtn() {
   else { L.textContent = t("newAB"); Su.textContent = t("lineSet"); }
 }
 $("btnAB").onclick = () => {
-  if (!S.pos) return;
+  if (!S.pos) { if (S.mode === "gps") setHint(gpsHint() || t("gpsWait"), 2500); return; }
   if (S.draw.on) { finishDrawnBoundary(); return; }
   if (S.bnd.rec) { finishBoundary(); return; }
   if (S.curve.rec) { finishCurve(); return; }
   if (S.gmode === "curve") { S.gmode = "ab"; S.sim.lockN = null; S.guid = computeGuidance(); updateAbBtn(); updateLightbar(); render(); return; }
+  // never pin A or B to a position the GPS itself calls poor: the whole line would inherit the error
+  if (S.abStage < 2 && S.mode === "gps" && !gpsLive()) { setHint(gpsHint() || t("gpsWait"), 2500); return; }
   if (S.abStage === 0) { S.ab.a = { ...S.pos }; S.abStage = 1; }
   else if (S.abStage === 1) {
-    if (hyp(S.pos.x - S.ab.a.x, S.pos.y - S.ab.a.y) < 10) { $("abSub").textContent = t("tooClose"); return; }
+    if (hyp(S.pos.x - S.ab.a.x, S.pos.y - S.ab.a.y) < 20) { $("abSub").textContent = t("tooClose"); return; }
     S.ab.b = { ...S.pos }; S.abStage = 2;
     $("btnWork").disabled = false;
     S.dirty = true;
@@ -1701,7 +2175,7 @@ $("btnAB").onclick = () => {
 $("btnWork").onclick = () => {
   if (S.draw.on) { S.draw.pts.pop(); render(); return; }
   S.work = !S.work;
-  S.lastCov = S.pos ? { ...S.pos } : null;
+  S.lastCov = S.pos ? { ...S.pos } : null; S.covOpen = false;
   $("btnWork").classList.toggle("workOn", S.work);
   $("workSub").textContent = S.work ? t("covOn") : t("covOff");
   S.dirty = true;
@@ -1725,21 +2199,29 @@ $("mCurve").onclick = () => {
 };
 $("mBoundary").onclick = () => {
   $("moreOverlay").classList.remove("show");
-  S.bnd = { rec: true, pts: [], closed: false, area: 0 };
+  S.bnd = { rec: true, pts: [], closed: false, area: 0, step: 2 };
   updateAbBtn(); updateLightbar(); render();
 };
-$("mClearCov").onclick = () => { S.cov = []; S.covArea = 0; S.lastCov = S.pos ? { ...S.pos } : null; S.dirty = true; $("moreOverlay").classList.remove("show"); updateHud(); render(); };
+$("mClearCov").onclick = () => { covReset(); S.dirty = true; $("moreOverlay").classList.remove("show"); updateHud(); render(); };
 $("mSaveField").onclick = () => { $("moreOverlay").classList.remove("show"); saveFieldAs(); };
 $("mFields").onclick = () => { $("moreOverlay").classList.remove("show"); renderFieldList(); $("fieldsOverlay").classList.add("show"); };
 $("mResume").onclick = () => { $("moreOverlay").classList.remove("show"); resumeSession(); };
 $("mSummary").onclick = () => { $("moreOverlay").classList.remove("show"); showSummary(); };
 $("mSetup").onclick = () => { $("moreOverlay").classList.remove("show"); $("setupOverlay").classList.add("show"); };
-$("mExit").onclick = () => { if (S.mode) store.set("session", serializeField(S.fieldName || "__session")); window.location.reload(); };
+$("mExit").onclick = () => { saveSession(); window.location.reload(); };
+$("mGpsLog").onclick = () => {
+  $("moreOverlay").classList.remove("show");
+  if (GPS.log) { const rows = GPS.log; GPS.log = null; exportGpsLog(rows); }
+  else if (S.mode !== "gps") setHint(t("logDemo"), 3500);
+  else { GPS.log = []; setHint(t("logOn"), 5000); }
+  updateLogBtn();
+};
+$("btnMore").addEventListener("click", updateLogBtn);
 
 $("btnKml").onclick = exportKML;
 $("btnNewJob").onclick = () => {
-  S.cov = []; S.covArea = 0; S.lastCov = S.pos ? { ...S.pos } : null;
-  S.job = { workMs: 0, lastTick: Date.now() };
+  covReset();
+  S.job = { workMs: 0, lastTick: wallMs() };
   S.dirty = true;
   $("summaryOverlay").classList.remove("show");
   updateHud(); render();
@@ -1880,7 +2362,8 @@ function applyLang() {
   $("simAuto").textContent = t("autoLbl");
   if (!bootDone) { $("bootStat").textContent = t("bootWarn"); }
   else { $("bootStat").textContent = t("bootOk"); }
-  buildOpGrid(); updateWidthUI(); updateRateUI(); updateSatUI(); updateAbBtn(); updateLightbar(); updateHud();
+  buildOpGrid(); updateWidthUI(); updateRateUI(); updateSatUI(); updateAbBtn(); updateLightbar(); updateHud(); updateLogBtn();
+  if (!S.pos) render();
 }
 $("langEn").onclick = () => { S.lang = "en"; store.set("lang", "en"); applyLang(); };
 $("langEs").onclick = () => { S.lang = "es"; store.set("lang", "es"); applyLang(); };
@@ -1888,13 +2371,21 @@ $("langEs").onclick = () => { S.lang = "es"; store.set("lang", "es"); applyLang(
 /* ================= Service worker ================= */
 try {
   if ("serviceWorker" in navigator && window.isSecureContext && location.protocol.startsWith("http")) {
+    const hadCtl = !!navigator.serviceWorker.controller;
+    let swReloaded = false;
     navigator.serviceWorker.register("sw.js").catch(() => {});
+    // an update took over while the start screen is still up: reload once so this launch already runs it
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (hadCtl && !S.mode && !swReloaded) { swReloaded = true; window.location.reload(); }
+    });
   }
 } catch (e) {}
 
 /* ================= Boot ================= */
 let bootDone = false;
-window.__test = { S, computeGuidance, onPosition, startDemo, passLabel, finishBoundary, finishCurve, buildKML, serializeField, applyField, polyArea, rayPolyDist, pointInPoly, t, enterDraw, finishDrawnBoundary, basis, s2w, tileCache, getSatZCap: () => satZCap };
+window.__test = { S, GPS, GF, CG, computeGuidance, onPosition, startDemo, passLabel, finishBoundary, finishCurve, buildKML, serializeField, applyField, polyArea, rayPolyDist, pointInPoly, t, enterDraw, finishDrawnBoundary, basis, s2w, tileCache, getSatZCap: () => satZCap,
+  gfNew, gfUpdate, mkOrigin, cgRebuild, covCompact,
+  vclock: ms => { VCLOCK = ms; }, tick: () => gpsTick(clockMs()) };
 buildOpGrid();
 updateWidthUI();
 updateRateUI();
