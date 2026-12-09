@@ -502,7 +502,7 @@ const I18N = {
     hInfo: "How to use",
     setA: "SET A", setB: "SET B", newAB: "NEW AB", abMode: "AB LINE",
     driveMark: "drive & mark", drivePass: "drive the pass first", lineSet: "line set ✓", tooClose: "too close — keep driving",
-    work: "WORK", covOff: "coverage off", covOn: "painting ●",
+    work: "WORK", covOff: "coverage off", covOn: "painting ●", covPause: "paused · no GPS",
     finishBnd: "FINISH", finishBndSub: "close boundary", finishCrv: "FINISH", finishCrvSub: "end curve",
     hintStart: "Set your A–B line to begin", hintB: "Drive along the pass, then tap SET B",
     hintRecB: "Recording boundary — drive the perimeter, then FINISH",
@@ -574,7 +574,7 @@ const I18N = {
     hInfo: "Cómo usar",
     setA: "MARCAR A", setB: "MARCAR B", newAB: "NUEVA AB", abMode: "LÍNEA AB",
     driveMark: "avanzá y marcá", drivePass: "recordé la pasada primero", lineSet: "línea lista ✓", tooClose: "muy cerca — seguí avanzando",
-    work: "TRABAJO", covOff: "sin pintar", covOn: "pintando ●",
+    work: "TRABAJO", covOff: "sin pintar", covOn: "pintando ●", covPause: "en pausa · sin GPS",
     finishBnd: "CERRAR", finishBndSub: "cerrar perímetro", finishCrv: "TERMINAR", finishCrvSub: "fin de curva",
     hintStart: "Marcá tu línea A–B para empezar", hintB: "Avanzá por la pasada y marcá B",
     hintRecB: "Grabando perímetro — recorré el borde y tocá CERRAR",
@@ -1471,6 +1471,8 @@ function updateHud() {
     const len = hyp(S.pos.x - S.ab.a.x, S.pos.y - S.ab.a.y);
     $("abSub").textContent = Math.round(len) + " m" + (len < 100 ? " · " + t("abLonger") : " ✓");
   }
+  // the WORK button says so when painting is held back by a poor or lost GPS signal
+  if (S.work && !S.draw.on) $("workSub").textContent = (S.mode === "gps" && !gpsLive()) ? t("covPause") : t("covOn");
   const cf = $("chipField");
   if (S.bnd.closed && S.bnd.area > 0) {
     cf.classList.remove("hide");
